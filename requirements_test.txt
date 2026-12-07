@@ -1,8 +1,7 @@
-pytest==9.0.3
-pytest-asyncio==1.4.0
-# Install pytest-homeassistant-custom-component first, as shown in
-# .github/workflows/test.yml; its current release metadata still pins a
-# Home Assistant 2026.9 beta, and this pin re-resolves it to stable.
+# pytest-homeassistant is released with Home Assistant and pins homeassistant,
+# pytest and its pytest plugins to that release, so it is the only test
+# harness here and the homeassistant pin below must name the same version.
+pytest-homeassistant==2026.12.0
 mypy==2.3.1
 ruff==0.12.11
-homeassistant==2026.9.0
+homeassistant==2026.12.0

@@ -126,3 +126,33 @@ reload or restart. No import flow was added for the YAML case because the
 platform was never documented as a required or standard setup step (see
 the corrected `README.md`), so there is no known user actually depending on
 it; if one turns up, `docs/backlog.md` is where to record it.
+
+## 2026-12-07: tests run on `pytest-homeassistant` 2026.12.0, and the minimum Home Assistant is 2026.12.0
+
+The community `pytest-homeassistant-custom-component` harness this suite was
+written against is frozen at 0.13.375, which pins core 2026.10.4; with core
+2026.11.0 a suite on it fails to load (`RuntimeError: httpx was already
+imported`). Home Assistant now publishes its own
+harness, `pytest-homeassistant`, from `packages/pytest-homeassistant` in
+`home-assistant/core`, with the same version number as core. Each release pins
+`homeassistant`, `pytest` and its pytest plugins, so `requirements_test.txt`
+no longer pins `pytest` or `pytest-asyncio` itself, and keeps
+`homeassistant==2026.12.0` next to `pytest-homeassistant==2026.12.0`.
+`.github/dependabot.yml` groups the two, because a bump of only one of them
+cannot install. The test job fails unless the installed `homeassistant` and
+`pytest-homeassistant` equal the pin and Python is 3.14.2 or later, the floor
+that core 2026.12 sets (`REQUIRED_PYTHON_VER` in `homeassistant/const.py`) and
+the harness requires.
+
+`pytest.ini` carries the settings from the harness README, including
+`-p no:respx`, which keeps the respx pytest plugin from importing httpx before
+Home Assistant installs its alias. `tests/conftest.py` is removed: it only
+loaded the old plugin and requested `enable_custom_integrations`, and the new
+`hass` fixture enables custom integrations by default.
+
+The tests now prove core 2026.12.0 only, so `hacs.json` sets it as the
+minimum Home Assistant version.
+
+Rejected: keeping the community harness, which cannot load current core, and
+installing both harnesses, which the `pytest-homeassistant` README forbids
+because they supply the same fixtures.
