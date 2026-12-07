@@ -156,3 +156,33 @@ minimum Home Assistant version.
 Rejected: keeping the community harness, which cannot load current core, and
 installing both harnesses, which the `pytest-homeassistant` README forbids
 because they supply the same fixtures.
+
+## 2026-12-07: Marketplace metadata: categories, connectivity, README markers and HACS checks
+
+`categories` is `productivity_information.calendars_todos`. The integration is
+a calendar, with a sensor for the day's feasts, and core's `local_calendar`
+uses the same subcategory. One category is enough, as the categories guidance
+asks for most integrations.
+
+`connectivity` is `cloud`. The liturgical calendar itself is calculated
+locally, but whenever the calendar entity loads a year, `_fetch_rss_reflections`
+in `calendar.py` also fetches the daily reflection feed from
+`catholic-daily-reflections.com` over HTTPS and adds each reflection to that
+day's event. The connectivity docs ask for every way an integration reaches
+its devices or service; integrations in core leave the key out only when they
+are helpers or only calculate their result. Rejected: leaving the key out,
+which would tell the Marketplace that the integration talks to nothing.
+
+The README is this repository's own: it has diverged from the upstream
+project's README since 2026-09-03. Its install section only matters on
+GitHub, so it sits between the `ha-marketplace:exclude` markers, and starting
+with Home Assistant 2026.12 the Marketplace leaves it out. The section gives
+the Marketplace path with the `marketplace_repository` My link and keeps the
+manual copy. The HACS step is gone, because Home Assistant 2026.11 and later
+blocks the HACS integration, and the Marketplace replaces it.
+
+The HACS action no longer skips the `license` check on branches other than
+`main`. The Marketplace docs do not list `license` among the checks a
+repository may skip, and the catalog accepts no ignored checks. The `brands`
+check needs no ignore either: there is no local `brand/icon.png`, but the
+domain has images in `home-assistant/brands`, which the check accepts.
