@@ -27,10 +27,32 @@ fixes.
 Catholic Calendar is a Home Assistant custom integration, not a sandbox. It
 runs in the same Python process as Home Assistant Core and any other
 integration, so it cannot prevent a malicious integration from reading its
-data or interfering with its execution. On every calendar refresh it makes
-outbound HTTPS requests to `catholic-daily-reflections.com` (a daily
-reflections RSS feed) and links event descriptions to `bible.usccb.org` and
-`open.spotify.com`; it does not authenticate to those services and sends no
-Home Assistant data to them beyond the request itself. A failure or
-compromise of those third-party endpoints affects calendar event content, not
-Home Assistant's own state.
+data or interfering with its execution.
+
+The liturgical calendar is computed locally. The one outbound request the
+integration makes is an HTTPS GET of the daily reflections RSS feed at
+`https://catholic-daily-reflections.com/feed/`. It fetches the feed when the
+calendar entity is first updated after Home Assistant starts or the
+integration is reloaded, and after that at most once a day, on the first
+poll at least a day after the previous attempt, whether that attempt
+succeeded or failed. Python's `urllib` follows HTTP redirects, so a redirect
+from that server is followed to wherever it points. The integration does not
+authenticate to the feed and sends no Home Assistant data beyond the request
+itself. Reflection text from the feed is
+reduced to plain text with an HTML parser before it is placed in an event
+description.
+
+Event descriptions also contain links. Home Assistant never fetches them; a
+browser follows one only when a person opens it. They point to these hosts:
+
+- `bible.usccb.org`, for the USCCB daily readings, on every event.
+- `open.spotify.com`, for a Spotify show, on every event.
+- `mycatholic.life`, for its liturgical calendar and a search for the
+  day's observance, on events for days the feed has no reflection for.
+- The host in the feed item's own `<link>`, on events for days the feed has a
+  reflection for. That is expected to be a `catholic-daily-reflections.com`
+  page, but the link is copied from the feed as published, so a compromised
+  feed could point it at any host.
+
+A failure or compromise of those third-party endpoints affects calendar event
+content, not Home Assistant's own state.
