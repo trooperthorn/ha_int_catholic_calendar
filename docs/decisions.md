@@ -221,3 +221,19 @@ traceback: they are expected from a third-party server and the events keep
 their fallback links. Any other exception is a bug in the parser, so it is
 logged with `_LOGGER.exception` to keep the traceback. It is still caught,
 so a parser bug costs the reflections and not the whole calendar.
+
+## 2026-12-07: `iot_class` is `cloud_polling`
+
+The manifest said `calculated`, which the developer docs define as an
+integration that "does not talk to anything" and calculates its result.
+This integration fetches an RSS feed over HTTPS from a third-party server on
+a schedule, which is what `cloud_polling` describes: it goes through the
+cloud and asks for updates at an interval. The liturgical calendar itself
+is still computed locally and keeps working without internet access; only
+the reflection text and its link depend on the feed. Making the fetch an
+option that is off by default, and keeping `calculated`, was the
+alternative; it would change what existing users see, so it was not done
+here. hassfest's `SUPPORTED_IOT_CLASSES` in core 2026.12.0 lists
+`cloud_polling`, and the `ghcr.io/home-assistant/hassfest` image that the
+Validate workflow runs reported 0 invalid integrations for this manifest on
+2026-12-07 (with an invalid value as a control, it reported the error).
