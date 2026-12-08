@@ -6,9 +6,15 @@ Applied the CalVer release pipeline, SHA-pinned validate/security workflows,
 `SECURITY.md`, `CODEOWNERS`, and `dependabot.yml` used across trooperthorn's
 other Home Assistant repositories. The fork had no releases of its own yet
 (no tags, no GitHub Releases on `trooperthorn/ha_int_catholic_calendar`), so
-the manifest version moved from the upstream project's `1.0.0` semantic
-version to `2026.09.03.1` (CalVer `YYYY.MM.DD.N`) with no compatibility break
-for existing installs.
+the manifest version moved from `1.0.0` to `2026.09.03.1` (CalVer
+`YYYY.MM.DD.N`) with no compatibility break for existing installs.
+
+Corrected on 2026-12-07: this entry first called `1.0.0` the upstream
+project's version. It was not. The upstream manifest at the fork point was
+`1.0.1` (jmacri01 commit `2101d16`, 2023-12-30, "up version"). The `1.0.0`
+came from the fork's own manifest rewrite on 2026-08-01 (commit `a1633aa`),
+which added `config_flow` and set the version back a step. CalVer sorts above
+both, so the conclusion about existing installs stands.
 
 Not applied yet: `test.yml`, `release.yml`, and `prepare-release.yml`. The
 release workflow's `tests` job calls `test.yml`, which runs `pytest tests/`;
@@ -119,10 +125,31 @@ anywhere else in the repo).
 
 **Breaking change, not a bug fix with no consequences**: a user who still
 has the legacy `sensor: - platform: catholic_calendar` YAML entry will get
-a platform-not-found error in the log after this update, since
+an error in the log after this update, since
 `async_setup_platform` no longer exists. Existing UI-configured entries
 need no action; the new sensor entity appears automatically on the next
-reload or restart. No import flow was added for the YAML case because the
-platform was never documented as a required or standard setup step (see
-the corrected `README.md`), so there is no known user actually depending on
-it; if one turns up, `docs/backlog.md` is where to record it.
+reload or restart. No import flow was added for the YAML case; if a user
+who depends on it turns up, `docs/backlog.md` is where to record it.
+
+Corrected on 2026-12-07: this entry first said no import flow was needed
+because the YAML platform was never documented as a standard setup step, so
+no user was known to depend on it. That was wrong. The upstream README at
+the fork point (jmacri01 commit `2101d16`) documented YAML as the only way
+to set the integration up, with both a `sensor: - platform: catholic_calendar`
+and a `calendar: - platform: catholic_calendar` entry, each with a required
+`name`. Anyone who followed it is a YAML user.
+
+The calendar side broke a month before this change. The fork's move to a
+config flow on 2026-08-01 (commit `8864b54`) replaced `async_setup_platform`
+in `calendar.py` with `async_setup_entry`, so from that commit on a YAML
+`calendar:` entry creates no calendar entity. Home Assistant logs an error
+that the platform does not support platform setup and raises a repair asking
+for the entry to be removed (`homeassistant/helpers/entity_platform.py`,
+read in core 2026.9.0 and 2026.12.0).
+The sensor entry stopped working in the same way with this change. A user
+who set the integration up from the upstream README has to delete both YAML
+entries and add the integration under **Settings > Devices & Services**
+instead. The YAML `name` was the only setting. The config flow always
+titles the entry "Catholic Calendar", so a user who chose another name has
+to rename the entities, and automations that used the old entity IDs need
+updating.
