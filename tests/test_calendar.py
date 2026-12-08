@@ -4,19 +4,37 @@ _fetch_rss_reflections is patched to return no reflections in every test
 here so the suite never makes a real network call and stays deterministic;
 its own parsing logic is covered separately in test_rss_reflections.py.
 """
+import asyncio
 import datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.catholic_calendar.calendar import (
     CatholicCalendar,
     async_setup_entry,
 )
+from custom_components.catholic_calendar.const import DOMAIN
 
 
 def _entity(hass) -> CatholicCalendar:
     return CatholicCalendar(name="Catholic Calendar", unique_id="entry-1", hass=hass)
+
+
+async def _set_up_entry(hass) -> str:
+    """Set the integration up the way the UI does and return the calendar's entity ID."""
+    entry = MockConfigEntry(domain=DOMAIN, title="Catholic Calendar", data={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    entity_id = er.async_get(hass).async_get_entity_id("calendar", DOMAIN, entry.entry_id)
+    assert entity_id is not None
+    return entity_id
 
 
 @pytest.fixture(autouse=True)
@@ -70,6 +88,64 @@ async def test_load_year_is_idempotent(hass):
     count_after_first_load = len(entity._events)
     await entity.async_load_year(2026)
     assert len(entity._events) == count_after_first_load
+
+
+async def test_concurrent_loads_of_one_year_add_its_events_once(hass):
+    # A poll and a calendar view can ask for the same year at the same time.
+    entity = _entity(hass)
+    await asyncio.gather(entity.async_load_year(2026), entity.async_load_year(2026))
+
+    christmas = [e for e in entity._events if e.summary == "Christmas"]
+    assert len(christmas) == 1
+    assert entity._years_loaded == [2026]
+
+
+async def test_setup_fills_the_state_without_a_calendar_view(hass, freezer):
+    # Noon on Christmas Day in US/Pacific, the time zone of the hass fixture.
+    # Nothing here calls async_get_events, which is what a calendar card does;
+    # the entity's own update has to load the events behind its state.
+    freezer.move_to("2026-12-25 20:00:00+00:00")
+
+    entity_id = await _set_up_entry(hass)
+
+    state = hass.states.get(entity_id)
+    assert state.state == "on"
+    assert state.attributes["message"] == "Christmas"
+    assert state.attributes["all_day"] is True
+    assert state.attributes["start_time"] == "2026-12-25 00:00:00"
+
+
+@pytest.mark.parametrize(
+    ("now", "expected_years"),
+    [
+        ("2026-06-15 19:00:00+00:00", [2026]),
+        ("2026-12-24 20:00:00+00:00", [2026]),
+        ("2026-12-25 20:00:00+00:00", [2026, 2027]),
+    ],
+)
+async def test_update_loads_the_next_year_only_in_late_december(
+    hass, freezer, now, expected_years
+):
+    freezer.move_to(now)
+    entity = _entity(hass)
+
+    await entity.async_update()
+
+    assert sorted(entity._years_loaded) == expected_years
+
+
+async def test_polling_keeps_the_state_current_as_the_date_changes(hass, freezer):
+    # Noon on 3 September in US/Pacific; a day later the state has to show
+    # 4 September without anything calling async_get_events.
+    freezer.move_to("2026-09-03 19:00:00+00:00")
+    entity_id = await _set_up_entry(hass)
+    assert hass.states.get(entity_id).attributes["start_time"] == "2026-09-03 00:00:00"
+
+    freezer.tick(datetime.timedelta(days=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(entity_id).attributes["start_time"] == "2026-09-04 00:00:00"
 
 
 async def test_event_property_returns_the_first_future_event(hass):
