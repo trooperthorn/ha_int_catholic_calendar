@@ -126,3 +126,63 @@ reload or restart. No import flow was added for the YAML case because the
 platform was never documented as a required or standard setup step (see
 the corrected `README.md`), so there is no known user actually depending on
 it; if one turns up, `docs/backlog.md` is where to record it.
+
+## 2026-12-07: tests run on `pytest-homeassistant` 2026.12.0, and the minimum Home Assistant is 2026.12.0
+
+The community `pytest-homeassistant-custom-component` harness this suite was
+written against is frozen at 0.13.375, which pins core 2026.10.4; with core
+2026.11.0 a suite on it fails to load (`RuntimeError: httpx was already
+imported`). Home Assistant now publishes its own
+harness, `pytest-homeassistant`, from `packages/pytest-homeassistant` in
+`home-assistant/core`, with the same version number as core. Each release pins
+`homeassistant`, `pytest` and its pytest plugins, so `requirements_test.txt`
+no longer pins `pytest` or `pytest-asyncio` itself, and keeps
+`homeassistant==2026.12.0` next to `pytest-homeassistant==2026.12.0`.
+`.github/dependabot.yml` groups the two, because a bump of only one of them
+cannot install. The test job fails unless the installed `homeassistant` and
+`pytest-homeassistant` equal the pin and Python is 3.14.2 or later, the floor
+that core 2026.12 sets (`REQUIRED_PYTHON_VER` in `homeassistant/const.py`) and
+the harness requires.
+
+`pytest.ini` carries the settings from the harness README, including
+`-p no:respx`, which keeps the respx pytest plugin from importing httpx before
+Home Assistant installs its alias. `tests/conftest.py` is removed: it only
+loaded the old plugin and requested `enable_custom_integrations`, and the new
+`hass` fixture enables custom integrations by default.
+
+The tests now prove core 2026.12.0 only, so `hacs.json` sets it as the
+minimum Home Assistant version.
+
+Rejected: keeping the community harness, which cannot load current core, and
+installing both harnesses, which the `pytest-homeassistant` README forbids
+because they supply the same fixtures.
+
+## 2026-12-07: Marketplace metadata: categories, connectivity, README markers and HACS checks
+
+`categories` is `productivity_information.calendars_todos`. The integration is
+a calendar, with a sensor for the day's feasts, and core's `local_calendar`
+uses the same subcategory. One category is enough, as the categories guidance
+asks for most integrations.
+
+`connectivity` is `cloud`. The liturgical calendar itself is calculated
+locally, but whenever the calendar entity loads a year, `_fetch_rss_reflections`
+in `calendar.py` also fetches the daily reflection feed from
+`catholic-daily-reflections.com` over HTTPS and adds each reflection to that
+day's event. The connectivity docs ask for every way an integration reaches
+its devices or service; integrations in core leave the key out only when they
+are helpers or only calculate their result. Rejected: leaving the key out,
+which would tell the Marketplace that the integration talks to nothing.
+
+The README is this repository's own: it has diverged from the upstream
+project's README since 2026-09-03. Its install section only matters on
+GitHub, so it sits between the `ha-marketplace:exclude` markers, and starting
+with Home Assistant 2026.12 the Marketplace leaves it out. The section gives
+the Marketplace path with the `marketplace_repository` My link and keeps the
+manual copy. The HACS step is gone, because Home Assistant 2026.11 and later
+blocks the HACS integration, and the Marketplace replaces it.
+
+The HACS action no longer skips the `license` check on branches other than
+`main`. The Marketplace docs do not list `license` among the checks a
+repository may skip, and the catalog accepts no ignored checks. The `brands`
+check needs no ignore either: there is no local `brand/icon.png`, but the
+domain has images in `home-assistant/brands`, which the check accepts.
