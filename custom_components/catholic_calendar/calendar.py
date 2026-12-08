@@ -1,6 +1,7 @@
 """CatholicCalendar calendar"""
 from __future__ import annotations
 
+import asyncio
 import logging
 import datetime
 import html
@@ -23,6 +24,12 @@ from .calendar_generator import CalendarGenerator
 _LOGGER = logging.getLogger(__name__)
 
 __version__ = "1.0.1"
+
+# How far past today the entity keeps events loaded. From 25 December this
+# reaches into the next year, so the 1 January events already exist when the
+# date rolls over and the state moves straight to New Year's Day instead of
+# going blank until a poll loads the new year.
+NEXT_YEAR_LOOKAHEAD = datetime.timedelta(days=7)
 
 
 async def async_setup_entry(
@@ -109,6 +116,10 @@ class CatholicCalendar(CalendarEntity):
         
         self._years_loaded: list[int] = []
         self._events: list[CalendarEvent] = []
+        # Polling and calendar views can ask for the same year at the same
+        # time; without the lock both pass the "already loaded" check before
+        # either finishes and every event of that year is added twice.
+        self._load_lock = asyncio.Lock()
 
     def _clean_html(self, raw_html: str) -> str:
         """Strip HTML tags and clean up whitespace for calendar display."""
@@ -174,11 +185,26 @@ class CatholicCalendar(CalendarEntity):
 
         return await self.hass.async_add_executor_job(_pull_and_parse)
 
-    async def async_load_year(self, year: int) -> None:
-        """Run the heavy synchronous generator and merge live RSS reflections."""
-        if year in self._years_loaded:
-            return
+    async def async_update(self) -> None:
+        """Load the events the entity state is read from.
 
+        Home Assistant calls this before it adds the entity and then on every
+        poll. Without it the events were only loaded when a calendar view
+        called async_get_events, so the state had no event until then.
+        """
+        today = dt_util.now().date()
+        for year in sorted({today.year, (today + NEXT_YEAR_LOOKAHEAD).year}):
+            await self.async_load_year(year)
+
+    async def async_load_year(self, year: int) -> None:
+        """Load one year of events unless it is already loaded."""
+        async with self._load_lock:
+            if year in self._years_loaded:
+                return
+            await self._async_generate_year(year)
+
+    async def _async_generate_year(self, year: int) -> None:
+        """Run the heavy synchronous generator and merge live RSS reflections."""
         # 1. Fetch live RSS reflections for rich text content
         rss_data = await self._fetch_rss_reflections()
 

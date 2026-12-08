@@ -153,3 +153,30 @@ instead. The YAML `name` was the only setting. The config flow always
 titles the entry "Catholic Calendar", so a user who chose another name has
 to rename the entities, and automations that used the old entity IDs need
 updating.
+
+## 2026-12-07: the calendar entity loads its own events in `async_update`
+
+The calendar entity had no update method, and its `event` property only
+read events that were already loaded. Events were loaded only by
+`async_get_events`, which runs when a calendar card or the calendar panel
+asks for a date range. Until something did, the entity's state stayed `off`
+with no `message`, `start_time`, or `description` attributes, so
+automations and templates that read the state saw nothing. The upstream
+project did not have this problem: its `event` property generated the
+current year on demand. The fork's 2026-08-01 rewrite of `calendar.py`
+dropped that.
+
+`async_update` now loads the current year and, once today plus seven days
+falls in the next year (from 25 December), the next year too. Home
+Assistant calls it before adding the entity (`update_before_add=True`) and
+on every calendar poll (every 60 seconds). The seven-day window means the
+1 January events already exist when the date rolls over at midnight, so the
+state moves straight to New Year's Day instead of going blank until the
+next poll loads the new year. Loading the next year all year round, as the
+sensor does, was the alternative; it doubles the startup work for no
+benefit for most of the year.
+
+Polling made a race reachable that was only theoretical before: a poll and
+a calendar view can ask for the same year at once, and both would pass the
+"already loaded" check before either finished, adding every event of that
+year twice. An `asyncio.Lock` now serializes year loading.
