@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import http.client
 import logging
 import datetime
 import html
@@ -30,6 +32,29 @@ __version__ = "1.0.1"
 # date rolls over and the state moves straight to New Year's Day instead of
 # going blank until a poll loads the new year.
 NEXT_YEAR_LOOKAHEAD = datetime.timedelta(days=7)
+
+RSS_FEED_URL = "https://catholic-daily-reflections.com/feed/"
+
+# How long a fetched reflections feed is used before a poll fetches it again.
+# The feed gains one item a day, so fetching more often would only repeat the
+# same request to a third-party server. A failed attempt waits the same
+# interval, so an unreachable feed is not requested on every 60-second poll.
+RSS_REFRESH_INTERVAL = datetime.timedelta(days=1)
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Observance:
+    """One generated calendar entry, kept so its description can be rebuilt.
+
+    A newer reflections feed changes the description of the days it covers.
+    Keeping what the generator produced lets those events be rebuilt without
+    running the generator again.
+    """
+
+    day: datetime.date
+    summary: str
+    color: str
+    grade_name: str
 
 
 async def async_setup_entry(
@@ -115,10 +140,15 @@ class CatholicCalendar(CalendarEntity):
         )
         
         self._years_loaded: list[int] = []
+        # Sorted by day. _events[i] is always built from _observances[i].
+        self._observances: list[_Observance] = []
         self._events: list[CalendarEvent] = []
+        self._reflections: dict[datetime.date, dict[str, str]] = {}
+        self._reflections_attempted_at: datetime.datetime | None = None
         # Polling and calendar views can ask for the same year at the same
         # time; without the lock both pass the "already loaded" check before
-        # either finishes and every event of that year is added twice.
+        # either finishes and every event of that year is added twice. The
+        # feed refresh rewrites the same lists, so it takes the lock too.
         self._load_lock = asyncio.Lock()
 
     def _clean_html(self, raw_html: str) -> str:
@@ -137,11 +167,10 @@ class CatholicCalendar(CalendarEntity):
     async def _fetch_rss_reflections(self) -> dict:
         """Fetch and parse My Catholic Life RSS feed in a background thread."""
         def _pull_and_parse():
-            rss_url = "https://catholic-daily-reflections.com/feed/"
             reflections = {}
             try:
                 req = urllib.request.Request(
-                    rss_url, 
+                    RSS_FEED_URL,
                     headers={'User-Agent': 'HomeAssistant-CatholicCalendar/1.0'}
                 )
                 with urllib.request.urlopen(req, timeout=10) as response:
@@ -178,9 +207,31 @@ class CatholicCalendar(CalendarEntity):
                                 break
                             except ValueError:
                                 continue
-            except Exception as err:
-                _LOGGER.error("Failed to fetch My Catholic Life RSS feed: %s", err)
-            
+            except (OSError, http.client.HTTPException) as err:
+                # DNS failures, refused or reset connections, timeouts and
+                # HTTP error statuses all arrive as one of these. They are
+                # expected from a third-party feed, the events keep their
+                # fallback links, and a traceback would say nothing more.
+                _LOGGER.warning(
+                    "Could not fetch the daily reflections feed %s: %s",
+                    RSS_FEED_URL,
+                    err,
+                )
+            except ET.ParseError as err:
+                _LOGGER.warning(
+                    "The daily reflections feed %s is not valid XML: %s",
+                    RSS_FEED_URL,
+                    err,
+                )
+            except Exception:
+                # Anything else is a bug in this parser, not an outage. Keep
+                # the traceback so it can be reported, and return what was
+                # parsed so the calendar still loads.
+                _LOGGER.exception(
+                    "Unexpected error reading the daily reflections feed %s",
+                    RSS_FEED_URL,
+                )
+
             return reflections
 
         return await self.hass.async_add_executor_job(_pull_and_parse)
@@ -193,8 +244,36 @@ class CatholicCalendar(CalendarEntity):
         called async_get_events, so the state had no event until then.
         """
         today = dt_util.now().date()
+        async with self._load_lock:
+            await self._async_refresh_reflections()
         for year in sorted({today.year, (today + NEXT_YEAR_LOOKAHEAD).year}):
             await self.async_load_year(year)
+
+    async def _async_refresh_reflections(self) -> None:
+        """Fetch the reflections feed again once the last attempt is a day old.
+
+        The feed carries only the most recent days. It used to be fetched
+        only when a year was first loaded, so every day after that fetch kept
+        the fallback links for as long as Home Assistant ran.
+        """
+        now = dt_util.utcnow()
+        if (
+            self._reflections_attempted_at is not None
+            and now - self._reflections_attempted_at < RSS_REFRESH_INTERVAL
+        ):
+            return
+        self._reflections_attempted_at = now
+        fresh = await self._fetch_rss_reflections()
+        if not fresh:
+            return
+        # Merge rather than replace, so a day that has dropped out of the
+        # feed keeps the reflection it was shown with. This grows by about
+        # one entry a day and starts empty at each restart.
+        self._reflections.update(fresh)
+        self._events = [
+            self._build_event(observance) if observance.day in fresh else event
+            for observance, event in zip(self._observances, self._events, strict=True)
+        ]
 
     async def async_load_year(self, year: int) -> None:
         """Load one year of events unless it is already loaded."""
@@ -204,11 +283,8 @@ class CatholicCalendar(CalendarEntity):
             await self._async_generate_year(year)
 
     async def _async_generate_year(self, year: int) -> None:
-        """Run the heavy synchronous generator and merge live RSS reflections."""
-        # 1. Fetch live RSS reflections for rich text content
-        rss_data = await self._fetch_rss_reflections()
-
-        # 2. Generate base liturgical calendar data in background thread
+        """Run the heavy synchronous generator and build the year's events."""
+        # Generate base liturgical calendar data in background thread
         generator = CalendarGenerator(year)
         returned_data = await self.hass.async_add_executor_job(
             generator.generate_festivities
@@ -226,7 +302,7 @@ class CatholicCalendar(CalendarEntity):
         elif isinstance(returned_data, list):
             normalized_festivities = returned_data
 
-        seen_events = {}
+        seen_observances: dict[tuple[datetime.date, str], _Observance] = {}
 
         GRADE_MAP = {
             0: "Weekday",
@@ -259,45 +335,60 @@ class CatholicCalendar(CalendarEntity):
                 grade_name = str(raw_grade)
 
             color = str(festivity.get('liturgical_color', 'Unknown')).capitalize()
-            usccb_url = "https://bible.usccb.org/bible/readings/"
-            
-            # Check for live RSS reflection matching this date
-            rss_entry = rss_data.get(date_val)
-            
-            if rss_entry:
-                reflection_link = rss_entry["link"]
-                reflection_body = self._clean_html(rss_entry["content"])
-                desc = (
-                    f"Vestment Color: {color}\n"
-                    f"Rank: {grade_name}\n\n"
-                    f"📖 USCCB Daily Readings:\n{usccb_url}\n\n"
-                    f"🎧 Listen on Spotify:\nhttps://open.spotify.com/show/2uQGw4NXrRGubjtbeLKiTs\n\n"
-                    f"🕊️ Daily Reflection Link:\n{reflection_link}\n\n"
-                    f"--- DAILY REFLECTION ---\n"
-                    f"{reflection_body}"
-                )
-            else:
-                encoded_name = urllib.parse.quote(summary)
-                desc = (
-                    f"Vestment Color: {color}\n"
-                    f"Rank: {grade_name}\n\n"
-                    f"📖 USCCB Daily Readings:\n{usccb_url}\n\n"
-                    f"🎧 Listen on Spotify:\nhttps://open.spotify.com/show/2uQGw4NXrRGubjtbeLKiTs\n\n"
-                    f"🕊️ My Catholic Life! Calendar:\nhttps://mycatholic.life/liturgy/liturgical-calendar/\n\n"
-                    f"🔍 Search:\nhttps://mycatholic.life/?s={encoded_name}"
-                )
 
             event_key = (date_val, summary.strip().lower())
-            seen_events[event_key] = CalendarEvent(
+            seen_observances[event_key] = _Observance(
+                day=date_val,
                 summary=summary,
-                start=date_val,
-                end=date_val + datetime.timedelta(days=1),
-                description=desc
+                color=color,
+                grade_name=grade_name,
             )
 
-        self._events.extend(seen_events.values())
+        self._observances.extend(seen_observances.values())
+        self._observances.sort(key=lambda observance: observance.day)
+        self._events = [self._build_event(observance) for observance in self._observances]
         self._years_loaded.append(year)
-        self._events.sort(key=lambda e: e.start)
+
+    def _build_event(self, observance: _Observance) -> CalendarEvent:
+        """Turn one observance into an all-day event."""
+        return CalendarEvent(
+            summary=observance.summary,
+            start=observance.day,
+            end=observance.day + datetime.timedelta(days=1),
+            description=self._describe(observance),
+        )
+
+    def _describe(self, observance: _Observance) -> str:
+        """Build an event description, with the day's reflection if the feed has one."""
+        color = observance.color
+        grade_name = observance.grade_name
+        usccb_url = "https://bible.usccb.org/bible/readings/"
+
+        # Check for live RSS reflection matching this date
+        rss_entry = self._reflections.get(observance.day)
+
+        if rss_entry:
+            reflection_link = rss_entry["link"]
+            reflection_body = self._clean_html(rss_entry["content"])
+            return (
+                f"Vestment Color: {color}\n"
+                f"Rank: {grade_name}\n\n"
+                f"📖 USCCB Daily Readings:\n{usccb_url}\n\n"
+                f"🎧 Listen on Spotify:\nhttps://open.spotify.com/show/2uQGw4NXrRGubjtbeLKiTs\n\n"
+                f"🕊️ Daily Reflection Link:\n{reflection_link}\n\n"
+                f"--- DAILY REFLECTION ---\n"
+                f"{reflection_body}"
+            )
+
+        encoded_name = urllib.parse.quote(observance.summary)
+        return (
+            f"Vestment Color: {color}\n"
+            f"Rank: {grade_name}\n\n"
+            f"📖 USCCB Daily Readings:\n{usccb_url}\n\n"
+            f"🎧 Listen on Spotify:\nhttps://open.spotify.com/show/2uQGw4NXrRGubjtbeLKiTs\n\n"
+            f"🕊️ My Catholic Life! Calendar:\nhttps://mycatholic.life/liturgy/liturgical-calendar/\n\n"
+            f"🔍 Search:\nhttps://mycatholic.life/?s={encoded_name}"
+        )
 
     @property
     def event(self) -> CalendarEvent | None:

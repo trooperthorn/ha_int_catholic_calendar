@@ -180,3 +180,44 @@ Polling made a race reachable that was only theoretical before: a poll and
 a calendar view can ask for the same year at once, and both would pass the
 "already loaded" check before either finished, adding every event of that
 year twice. An `asyncio.Lock` now serializes year loading.
+
+## 2026-12-07: refresh the reflections feed once a day, not once per year load
+
+`async_load_year` fetched the reflections RSS feed and then returned early
+for any year it had already loaded. The feed carries only the most recent
+days, and it was fetched once for each year the entity loaded, which in
+practice meant once per Home Assistant run: the days it covered at that
+moment got their reflection, and every later day kept the fallback
+`mycatholic.life` links until the next restart.
+
+The fetch now lives in `async_update`, behind a one-day interval
+(`RSS_REFRESH_INTERVAL`). The first update after a start or reload fetches
+the feed, and the first poll at least a day after the previous attempt
+fetches it again. The events for the days the new feed covers are rebuilt
+with the reflection; the rest are left as they were. To make that possible
+without running the generator again, the entity keeps what the generator
+produced for each day (`_Observance`) next to the event built from it.
+
+Choices made along the way:
+
+- A failed attempt also waits a day. The alternative, retrying sooner after
+  a failure, would send a request every 60-second poll while the feed is
+  down unless it had its own backoff. A day of fallback links after a failed
+  fetch is acceptable for optional content, and better than before, when a
+  failed fetch at startup left them in place until the next restart.
+- Reflections from earlier fetches are kept and merged with each new one,
+  so a day that drops out of the feed keeps the reflection it was shown
+  with, and a failed fetch takes nothing away. This grows by about one
+  entry a day and is cleared at each restart.
+- The interval is measured from the last attempt, not anchored to midnight.
+  A fetch just after midnight could run before the feed has published the
+  new day's item, and the next chance would then be a day later.
+
+The fetch also caught every exception and logged it at error level without
+a traceback. Network failures (`OSError`, which covers `URLError`,
+timeouts, and refused or reset connections, plus `http.client.HTTPException`)
+and an unparseable feed (`ET.ParseError`) are now warnings without a
+traceback: they are expected from a third-party server and the events keep
+their fallback links. Any other exception is a bug in the parser, so it is
+logged with `_LOGGER.exception` to keep the traceback. It is still caught,
+so a parser bug costs the reflections and not the whole calendar.
