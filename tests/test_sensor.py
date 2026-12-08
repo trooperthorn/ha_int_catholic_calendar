@@ -35,7 +35,7 @@ async def test_sensor_shares_a_device_with_the_calendar_entity(hass):
 
     await async_setup_entry(hass, entry, lambda entities, **_: added.extend(entities))
 
-    assert added[0].device_info["identifiers"] == {("catholic_calendar", "abc123")}
+    assert added[0].device_info.identifiers == {("catholic_calendar", "abc123")}
 
 
 async def test_native_value_is_todays_date_in_the_configured_time_zone(hass, freezer):
