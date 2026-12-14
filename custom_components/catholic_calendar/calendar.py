@@ -173,10 +173,10 @@ class CatholicCalendar(CalendarEntity):
                     RSS_FEED_URL,
                     headers={'User-Agent': 'HomeAssistant-CatholicCalendar/1.0'}
                 )
-                with urllib.request.urlopen(req, timeout=10) as response:
+                with urllib.request.urlopen(req, timeout=10) as response:  # nosec B310  # RSS_FEED_URL is a fixed https constant
                     xml_data = response.read()
                 
-                root = ET.fromstring(xml_data)
+                root = ET.fromstring(xml_data)  # nosec B314  # ElementTree fetches no external entities or DTDs; Expat 2.4.1+ (Python 3.14) limits entity expansion
                 channel = root.find('channel')
                 if channel is None:
                     return reflections
