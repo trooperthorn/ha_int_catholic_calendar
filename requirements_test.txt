@@ -2,6 +2,8 @@
 # pytest and its pytest plugins to that release, so it is the only test
 # harness here and the homeassistant pin below must name the same version.
 pytest-homeassistant==2026.12.0
+# habluetooth 10 removed recover_adapter, which the harness patches in every test.
+habluetooth==9.0.0
 mypy==2.3.1
 ruff==0.12.11
 homeassistant==2026.12.0
